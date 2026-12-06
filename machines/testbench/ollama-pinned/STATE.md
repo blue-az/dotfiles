@@ -1,54 +1,60 @@
-# TestBench GPU Setup — Current State
+# TestBench GPU Setup — Historical Observations and Open Diagnosis
 
-## Architecture
+## Evidence status
 
-| GPU | Service | Pinning | Port (testbench) | Port (desktop fwd) | Auto-unload? |
-|-----|---------|---------|------------------|--------------------|--------------|
-| GPU0 | `ollama-qwen35-gpu0` systemd svc | CUDA_VISIBLE_DEVICES (`GPU-22b9dafe…`) | 18672 | 11443 | **Yes** — child llama-server passes `--keep 4`, unloads after ~4s idle |
-| GPU1 Model: **not on Ollama** — runs on standalone llama-server :18091 (`device CUDA1`). The pinned service config (`ollama-qwen35-gpu1`) exists but is unused for this model. The keep_alive=−1 was set but doesn't matter since the model isn't loaded through ollama. | N/A (service unused) | Standalone: `--device CUDA1` | 18091 | None needed — loaded externally during setup | **Never** — llama-server is started with no `--keep` flag, persists indefinitely |
-| Default Ollama | Unpinned instance | None (first GPU wins) | 11434 | 11442⛔ | N/A |
+The setup observations below were recorded on 2026-11-20, not rechecked live.
+Documentation correction 2026-12-05: the earlier explanation that child
+`llama-server --keep 4` means a four-second idle timeout is **unverified**.
+In standard llama.cpp CLI semantics, `--keep` controls prompt tokens retained
+when shifting context, not model idle lifetime. The exact deployed runner's
+version/help and logs must be checked before attributing an unload to that flag.
+Absence of `--keep` also does not guarantee indefinite residency.
 
-## Model Routing Summary
+No services, models, or runtime configuration were changed for this correction.
 
-| GPU | Tag (current) | Size | Quant | Context | Status | Load Method |
-|-----|---------------|------|-------|---------|--------|-------------|
-| GPU0 | `qwen3.8-27b-64k:latest` | 19 GB | Q4_K_M | 64K | **Fragile** — idle ~4 s → gone | Pinned ollama instance at 18672 (fwd to desktop 11443) |
-| GPU1 | `qwen3.6-35b-single-262k-q4kv-gpu1-interactive` | 21 GB | Q4_K_M | 192K | **Stable** — persists forever | Standalone llama-server at 18091 (`--device CUDA1`) |
+## Recorded architecture (2026-11-20)
 
-GPU VRAM: GPU0 ≈ 22/24 GiB · GPU1 ≈ 23/24 GiB (both ~full)
+| Route | Service / endpoint | Desktop forward | Reported behavior, not current verification |
+|-------|--------------------|-----------------|---------------------------------------------|
+| GPU0 | `ollama-qwen35-gpu0`, CUDA_VISIBLE_DEVICES (`GPU-22b9dafe…`), :18672 | :11443 | Model reportedly disappeared after about four idle seconds; cause unconfirmed |
+| GPU1 | Standalone llama-server :18091, `--device CUDA1`; pinned `ollama-qwen35-gpu1` config existed but was unused for this model | None recorded as needed | Model reportedly remained resident during observation; not a guarantee |
+| Default Ollama | Unpinned :11434 | :11442 | Reported offline; do not load blindly into shared GPUs |
 
-Default Ollama (11434/11442) is offline; stray loads there would land on whichever card first and could collide with pinned services.
+| GPU | Recorded model | Size / quantization | Recorded context |
+|-----|----------------|---------------------|------------------|
+| GPU0 | `qwen3.8-27b-64k:latest` | 19 GB / Q4_K_M | 64K |
+| GPU1 | `qwen3.6-35b-single-262k-q4kv-gpu1-interactive` | 21 GB / Q4_K_M | 192K in the old note; model label and actual configured context require reconciliation |
 
-## What Works
+Recorded VRAM use was approximately 22/24 GiB on GPU0 and 23/24 GiB on GPU1.
+The note reported Waybar `Mod+Y` reading both GPUs and systemd-managed Desktop
+SSH forwards. Both pinned Ollama services were configured with
+`OLLAMA_KEEP_ALIVE=-1`; configuration is not proof that every request or runner
+honors the intended residency policy.
 
-- ✅ Waybar toggle (`Mod+Y`) — correctly reads both GPUs
-- ✅ GPU1 model **never unloads** — standalone llama-server has no `--keep` flag
-- ✅ Both pins have `OLLAMA_KEEP_ALIVE=-1` (won't kill child servers early)
-- ✅ Desktop SSH forwards (11442, 11443, 11444) — stable via systemd user service
+## Diagnosis required before migration
 
-## What Doesn't Work / Is Fragile
+Keep separate: a model disappearing from `/api/ps`, a child process exiting,
+GPU memory being released, and a service restarting. They are not equivalent.
 
-- ❌ GPU0 models **expire after ~4 s idle** despite `keep_alive=-1`. Child llama-server spawned by Ollama always passes `--keep 4`, its own idle timer independent of the parent's policy. The env var stops the orchestrator from sending SIGKILL but doesn't control what the child does with `--keep`.
-- ⚠️ Default Ollama (11434/11442) is offline — any load there would be a coin-flip on which GPU gets it and could collide with pinned services. Leave until/unless you need it for some workload.
+In an owner-approved quiet window:
+1. Record the exact Ollama/runner versions, executable paths and `--help` output.
+2. Capture effective service configuration and process arguments without secrets.
+3. Correlate timestamped `/api/ps`, process lifetime, GPU memory and service logs.
+4. Check request-level `keep_alive` and any wrapper/client unload requests.
+5. Establish reproducible behavior before changing servers or residency policy.
 
-## Why GPUs Behave Differently
+This document does not authorize inference, unloading, or interrupting other
+workloads. Existing evidence should be inspected before a new reproduction.
 
-| | GPU0 | GPU1 |
-|-|------|------|
-| **Server** | Ollama orchestrator (`ollama serve`) | Standalone `llama-server` |
-| **Idle timeout** | `--keep 4` on child → ~4 s idle | No `--keep` flag → never unloads |
-| **Persistence** | Needs a fresh ping every few minutes | Loads once, stays forever |
+## Possible later options (not approved fixes)
 
-Setting the model tag to `q4kv-gpu0` doesn't help because the problem is the **server**, not the weight files. Ollama's orchestrator adds `--keep 4` to its child process regardless of which model it serves.
+Standalone per-GPU llama-server is an option if the measured requirements favor
+it, not a proven cure for the reported behavior. The current activation helper
+uses Ollama `/api/ps`, `/api/tags`, and `/api/generate` endpoints: replacing an
+Ollama service at the same port with a `/v1` server would not preserve that
+management contract. Any migration needs explicit profile/readiness/unload
+support, GPU ownership checks, isolated tests and a rollback plan.
 
-## Notes for Future Cleanup / Decision Point
-
-To fix, you would:
-1. **Move GPU0 load to standalone llama-server** (like GPU1): create a second instance at another port (e.g. :18092) configured with `--device CUDA0`. Consistent behavior, same pattern as GPU1.
-2. **Or stop using ollama on testbench entirely**, use only llama-server per-GPU. Cleaner but more manual setup.
-
-Model tags on testbench are shallow Modelfile overlays (reference parent blobs in `~/.ollama/models/blobs/sha256-*`); weights themselves are shared.
-
-## Last Updated
-
-2026-11-20 — pinned services both set to `keep_alive=-1`; GPU0 model loaded; GPU1 confirmed persistent.
+Model tags were documented as shallow Modelfile overlays sharing parent blobs
+under `~/.ollama/models/blobs/sha256-*`; do not duplicate or remove weights as
+part of a diagnostic experiment.
