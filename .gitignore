@@ -7,6 +7,7 @@ sway/.config/sway/config.d/machine.conf
 .aider*
 openai/.config/openai/.env
 machines/desktop/*.private.asc
+/machines/desktop-windows/WINDOWS_SSH_READ_ONLY_PROOF_2026-11-26.md
 .nvimlog
 gemini/
 openai/
