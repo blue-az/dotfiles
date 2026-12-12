@@ -95,11 +95,17 @@ while IFS=',' read -r NAME UTIL TEMP WATTS LIMIT USED TOTAL; do
     case "$UTIL$TEMP$WATTS$LIMIT$USED$TOTAL" in
         *[!0-9.]*) continue ;;
     esac
+    # Keep sensor readings compact and convert NVIDIA's MiB memory values to GB.
+    UTIL=$(awk -v n="$UTIL" 'BEGIN {printf "%.0f", n}')
+    TEMP=$(awk -v n="$TEMP" 'BEGIN {printf "%.0f", n}')
+    WATTS=$(awk -v n="$WATTS" 'BEGIN {printf "%.0f", n}')
+    USED=$(awk -v n="$USED" 'BEGIN {printf "%.0f", n / 1024}')
+    TOTAL=$(awk -v n="$TOTAL" 'BEGIN {printf "%.0f", n / 1024}')
     VENDOR="ZOTAC"
     [ "$CARD_INDEX" -eq 0 ] && VENDOR="EVGA"
     MODEL=$(printf '%s' "$NAME" | sed 's/^NVIDIA GeForce RTX /RTX /')
     printf -v VENDOR_PAD '%-5s' "$VENDOR"
-    TESTBENCH_GPU_LINES="${TESTBENCH_GPU_LINES}<span color='#50fa7b'>${VENDOR_PAD}</span> ${MODEL} ${UTIL}%  ${TEMP}°C  ${WATTS}W (${USED}/${TOTAL}MiB)\n"
+    TESTBENCH_GPU_LINES="${TESTBENCH_GPU_LINES}<span color='#50fa7b'>${VENDOR_PAD}</span> ${MODEL} ${UTIL}%  ${TEMP}°C  ${WATTS}W (${USED}/${TOTAL}GB)\n"
     CARD_INDEX=$((CARD_INDEX + 1))
 done < <(timeout 2 ssh -o BatchMode=yes -o ConnectTimeout=1 -o ConnectionAttempts=1 testbench \
     'nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu,power.draw,power.limit,memory.used,memory.total --format=csv,noheader,nounits' 2>/dev/null || true)
@@ -116,7 +122,7 @@ fi
 DT=$(date '+%Y-%m-%d %I:%M:%S %p')
 
 # Build CPU and GPU lines based on available data
-CPU_LINE="<span color='#50fa7b'>CPU</span>    ${CPU}%  ${CPU_TEMP}°F"
+CPU_LINE="<span color='#50fa7b'>CPU</span>    ${CPU}%  ${CPU_TEMPC}°C/${CPU_TEMP}°F"
 [ -n "$CPU_W" ] && CPU_LINE="${CPU_LINE}  ${CPU_W}W"
 
 GPU_LINE="$TESTBENCH_GPU_LINES"
